@@ -1,0 +1,725 @@
+---
+title: "Ennakkotehtävä"
+author: "Ville Ilmarinen"
+date: "`r Sys.Date()`"
+output: 
+  html_document: 
+    toc: true
+    number_sections: true
+    keep_md: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Paketit
+
+```{r message=FALSE}
+library(rio)
+library(lmerTest)
+library(r2mlm)
+library(psych)
+library(dplyr)
+library(effectsize)
+library(ggplot2)
+library(multid)
+library(vjihelpers)
+library(mediation)
+library(emmeans)
+library(ggpubr)
+```
+
+
+# Aineiston haku
+
+```{r}
+d<-import("aineisto.csv")
+```
+```{r}
+str(d)
+```
+# Aineiston kuvailu
+
+## Oppilaat
+
+```{r}
+# tarkista duplikaatit
+table(duplicated(d$oppilasID))
+```
+
+## Koulut
+
+```{r}
+# kuinka monta koulua?
+length(unique(d$kouluID))
+
+# koulukohtaisten aineistojen koko
+d %>% group_by(kouluID) %>% summarise(n=n()) %>% pull(n) %>% describe() 
+```
+
+## Opetuskieli
+
+```{r}
+# kielijakauma
+table(d$opetuskieli,useNA="always")
+# prosentteina
+round(100*prop.table(table(d$opetuskieli,useNA="always")),1)
+```
+
+Varmista, että koulut ovat aina samalla opetuskielellä.
+
+```{r}
+table(d$kouluID,d$opetuskieli)
+
+# mikä on koulutason jakauma kielissä?
+d %>%
+  group_by(kouluID) %>%
+  summarise(opetuskieli = first(opetuskieli)) %>% pull(opetuskieli) %>% table() 
+
+```
+
+
+## Kuntatyyppi
+
+```{r}
+# jakauma
+table(d$kuntatyyppi,useNA="always")
+# prosentteina
+round(100*prop.table(table(d$kuntatyyppi,useNA="always")),1)
+```
+
+Varmista, että koulut ovat aina samalla kuntatyypillä.
+
+```{r}
+d %>%
+  group_by(kouluID) %>%
+  summarise(kuntatyyppi = unique(kuntatyyppi))
+
+# mikä on koulutason jakauma kuntatyypissä?
+d %>%
+  group_by(kouluID) %>%
+  summarise(kuntatyyppi = unique(kuntatyyppi)) %>% pull(kuntatyyppi) %>% table() 
+
+```
+
+## Sukupuoli
+
+```{r}
+table(d$sukupuoli,useNA="always")
+# prosentit
+round(100*prop.table(table(d$sukupuoli,useNA="always")),1)
+```
+
+Dummy- (1=tyttö,0=poika) ja efektikoodaa (0.5=tyttö, -0.5=poika) sukupuoli.
+
+```{r}
+d<-d %>%
+  mutate(sp_dummy=case_when(sukupuoli=="tyttö"~1,
+                            sukupuoli=="poika"~0),
+         sp_eff=case_when(sukupuoli=="tyttö"~0.5,
+                            sukupuoli=="poika"~-0.5))
+
+table(d$sp_dummy,d$sp_eff)
+```
+
+### Onko koulujen sukupuolijakaumassa eroja?
+
+Näin voisi esim. olla, jos vastaamisessa olisi sukupuolittuneisuutta koulukohtaisesti.
+
+```{r}
+# malli koulun satunnaisefektillä
+sp_fit1<-glmer(sp_dummy~1+(1|kouluID),data=d,family=binomial(link="logit"))
+summary(sp_fit1)
+# Malli ilman koulujen satunnaisefektiä
+sp_fit0 <- glm(sp_dummy ~ 1,data=d,family=binomial(link="logit"))
+summary(sp_fit0)
+
+# Vertailu
+anova(sp_fit1, sp_fit0, test = "LRT")
+
+# Satunnaisvaihtelun estimaatti koulutasolla
+sp_var_koulu <- as.numeric(VarCorr(sp_fit1)$kouluID)
+
+# Logistisen mallin jäännösvarianssi (latenttiskaalalla)
+sp_var_resid <- (pi^2) / 3
+
+# ICC
+sp_ICC <- sp_var_koulu / (sp_var_koulu + sp_var_resid)
+sp_ICC
+
+# sama kontingenssitaulukoilla
+tab <- table(d$kouluID, d$sp_dummy)
+chisq.test(tab)
+
+
+cramers_v(tab, bias.correct = TRUE, ci = 0.95)
+
+
+```
+
+## Asenne-muuttuja
+
+```{r}
+describe(d$asenne)
+```
+
+Onko vaihtelua koulujen välillä?
+
+```{r}
+asenne_fit1<-lmer(asenne~(1|kouluID),data=d,REML=F)
+summary(asenne_fit1)
+asenne_fit0<-lm(asenne~1,data=d)
+summary(asenne_fit0)
+
+# Vertailu
+anova(asenne_fit1, asenne_fit0, test = "LRT")
+
+```
+
+## Osaamispistemäärä
+
+```{r}
+describe(d$osaamispistemaara)
+```
+
+Onko vaihtelua koulujen välillä?
+
+```{r}
+osaamispistemaara_fit1<-lmer(osaamispistemaara~(1|kouluID),data=d,REML=F)
+summary(osaamispistemaara_fit1)
+osaamispistemaara_fit0<-lm(osaamispistemaara~1,data=d)
+summary(osaamispistemaara_fit0)
+
+# Vertailu
+anova(osaamispistemaara_fit1, osaamispistemaara_fit0, test = "LRT")
+
+r2mlm(osaamispistemaara_fit1,bargraph = FALSE)
+```
+
+
+# Koulutason aineisto ja loput muuttujamuunnokset
+
+```{r}
+koulu_d<- d %>% group_by(kouluID) %>%
+  summarise(n_per_koulu=n(),
+            sp_dummy_koulu=mean(sp_dummy),
+            sp_eff_koulu=mean(sp_eff),
+            asenne_koulu=mean(asenne),
+            osaamispistemaara_koulu=mean(osaamispistemaara),
+            opetuskieli_koulu = first(opetuskieli),
+            kuntatyyppi_koulu = first(kuntatyyppi))
+
+koulu_d
+describe(koulu_d)
+```
+
+Linkitä koulutasonaineisto yksilötason aineistoon.
+
+```{r}
+d <- left_join(x=d,y=koulu_d,by="kouluID")
+str(d)
+```
+
+Keskistä yksilötason muuttujat koulun sisään ja dummy-koodaa myös kieli ja kuntatyyppi
+
+```{r}
+d <- d %>%
+  mutate(sp_dummy_kesk=sp_dummy-sp_dummy_koulu,
+         sp_eff_kesk=sp_eff-sp_eff_koulu,
+         asenne_kesk=asenne-asenne_koulu,
+         osaamispistemaara_kesk=osaamispistemaara_koulu-osaamispistemaara_koulu,
+         ruotsi=case_when(opetuskieli=="ruotsi"~1,
+                          opetuskieli=="suomi"~0),
+         suomi=case_when(opetuskieli=="ruotsi"~0,
+                          opetuskieli=="suomi"~1),
+         maaseutu=case_when(kuntatyyppi=="maaseutu"~1,
+                          kuntatyyppi=="kaupunki"~0,
+                          kuntatyyppi=="taajama"~0),
+         taajama=case_when(kuntatyyppi=="maaseutu"~0,
+                          kuntatyyppi=="kaupunki"~0,
+                          kuntatyyppi=="taajama"~1),
+         kaupunki=case_when(kuntatyyppi=="maaseutu"~0,
+                          kuntatyyppi=="kaupunki"~1,
+                          kuntatyyppi=="taajama"~0))
+
+# keskistä koulutason dummyt
+d$sp_dummy_koulu_kesk<-d$sp_dummy_koulu-mean(koulu_d$sp_dummy_koulu)
+d$sp_eff_koulu_kesk<-d$sp_eff_koulu-mean(koulu_d$sp_eff_koulu)
+
+```
+
+# Analyysi
+
+Mitä koulutuksellisesta tasa-arvosta voidaan sanoa tämän aineiston perusteella?
+
+## Sukupuolierot osaamispistemäärässä
+
+Koko aineisto välittämättä koulutason vaihtelusta
+
+```{r}
+d_osaaminen_total<-
+  d_pooled_sd(data=d,group.var = "sukupuoli",
+              group.values = c("tyttö","poika"),
+              var=c("osaamispistemaara"),infer=T)
+round(d_osaaminen_total,2)
+```
+
+Laske sama kullekin koululle. Tästä saadaan myös pooled keskihajonta.
+
+```{r}
+d_osaamispistemaara_list<-list()
+
+for (i in unique(d$kouluID)){
+  d_temp<-d %>% filter(kouluID==i)
+  d_osaamispistemaara_list[[i]]<-
+    cbind(kouluID=i,d_pooled_sd(data=d_temp,group.var = "sukupuoli",
+              group.values = c("tyttö","poika"),
+              var=c("osaamispistemaara"),infer=T))
+}
+
+d_osaamispistemaara_koulu<-data.frame(do.call(rbind,d_osaamispistemaara_list))
+round(d_osaamispistemaara_koulu,2)
+```
+
+Linkitä aineisto sekä yksilö, että koulutason dataan
+
+```{r}
+d<-left_join(x=d,y=d_osaamispistemaara_koulu,by="kouluID")
+koulu_d<-left_join(x=koulu_d,y=d_osaamispistemaara_koulu,by="kouluID")
+```
+
+Laske karkea arvio yleiskeskihajonnasta laskemalla keskihajonnan keskiarvo sukupuoli-koulu-ryhmien yli.
+
+```{r}
+pooled_sd_tyttö<-mean(d_osaamispistemaara_koulu$sd.tyttö)
+pooled_sd_poika<-mean(d_osaamispistemaara_koulu$sd.poika)
+pooled_sd_total<-mean(c(pooled_sd_tyttö,pooled_sd_poika))
+
+c(pooled_sd_tyttö,pooled_sd_poika,pooled_sd_total)
+```
+
+Laske koko aineiston keskihajonnnalla skaalattu osaaminen
+
+```{r}
+d$osaamispistemaara_std<-(d$osaamispistemaara-mean(d$osaamispistemaara))/pooled_sd_total
+```
+
+Laske keskivirheet ja luottamusvälit koulukohtaisille sukupuoli-keskiarvoille:
+
+```{r}
+d_osaamispistemaara_koulu$sem.tyttö<-
+  d_osaamispistemaara_koulu$sd.tyttö/sqrt(d_osaamispistemaara_koulu$n.tyttö)
+
+d_osaamispistemaara_koulu$sem.poika<-
+  d_osaamispistemaara_koulu$sd.poika/sqrt(d_osaamispistemaara_koulu$n.poika)
+
+d_osaamispistemaara_koulu$LL.tyttö<-
+  d_osaamispistemaara_koulu$m.tyttö+qnorm(.025)*d_osaamispistemaara_koulu$sem.tyttö
+d_osaamispistemaara_koulu$UL.tyttö<-
+  d_osaamispistemaara_koulu$m.tyttö+qnorm(.975)*d_osaamispistemaara_koulu$sem.tyttö
+
+
+d_osaamispistemaara_koulu$LL.poika<-
+  d_osaamispistemaara_koulu$m.poika+qnorm(.025)*d_osaamispistemaara_koulu$sem.poika
+d_osaamispistemaara_koulu$UL.poika<-
+  d_osaamispistemaara_koulu$m.poika+qnorm(.975)*d_osaamispistemaara_koulu$sem.poika
+
+round(d_osaamispistemaara_koulu,2)
+```
+
+
+Kuvaile koulutasolla sukupuolieroja
+
+
+## Koulutason erot
+
+### Random-intercept malli
+
+```{r}
+fit0<-lmer(osaamispistemaara~(1|kouluID),data=d,REML=F)
+summary(fit0)
+getFE(fit0)
+getVC(fit0)
+r2mlm(fit0)
+
+```
+
+### Selittääkö koulukieli koulujen välisiä eroja?
+
+```{r}
+koulu_d$ruotsi_koulu<-case_when(
+  koulu_d$opetuskieli_koulu=="ruotsi"~1,
+  koulu_d$opetuskieli_koulu=="suomi"~0
+)
+
+
+d$ruotsi_kesk<-d$ruotsi-mean(koulu_d$ruotsi_koulu)
+
+fit1<-lmer(osaamispistemaara~ruotsi_kesk+(1|kouluID),data=d,REML=F)
+summary(fit1)
+getFE(fit1)
+getVC(fit1)
+r2mlm(fit1)
+
+r2mlm_comp(fit0,fit1)
+```
+
+Kontrastit
+
+```{r}
+fit1_alt<-lmer(osaamispistemaara~opetuskieli+(1|kouluID),data=d,REML=F)
+summary(fit1_alt)
+getFE(fit1_alt)
+getVC(fit1_alt)
+
+emmeans(fit1_alt,specs="opetuskieli",pbkrtest.limit = 5412,infer=c(T,T))
+```
+
+
+### Selittääkö kuntatyyppi koulujen välisiä eroja?
+
+```{r}
+
+koulu_d$kaupunki_koulu<-case_when(
+  koulu_d$kuntatyyppi_koulu=="kaupunki"~1,
+  koulu_d$kuntatyyppi_koulu=="taajama"~0,
+  koulu_d$kuntatyyppi_koulu=="maaseutu"~0
+)
+
+koulu_d$maaseutu_koulu<-case_when(
+  koulu_d$kuntatyyppi_koulu=="kaupunki"~0,
+  koulu_d$kuntatyyppi_koulu=="taajama"~0,
+  koulu_d$kuntatyyppi_koulu=="maaseutu"~1
+)
+
+koulu_d$taajama_koulu<-case_when(
+  koulu_d$kuntatyyppi_koulu=="kaupunki"~0,
+  koulu_d$kuntatyyppi_koulu=="taajama"~1,
+  koulu_d$kuntatyyppi_koulu=="maaseutu"~0
+)
+
+
+d$kaupunki_kesk<-d$kaupunki-mean(koulu_d$kaupunki_koulu)
+d$maaseutu_kesk<-d$maaseutu-mean(koulu_d$maaseutu_koulu)
+d$taajama_kesk<-d$taajama-mean(koulu_d$taajama_koulu)
+
+fit2<-lmer(osaamispistemaara~kaupunki_kesk+maaseutu_kesk+(1|kouluID),data=d,REML=F)
+summary(fit2)
+getFE(fit2)
+getVC(fit2)
+anova(fit0,fit2)
+r2mlm(fit2)
+
+r2mlm_comp(fit0,fit2)
+
+```
+
+Parilliset vertailu kuntatyyppien välillä.
+
+```{r}
+fit2_alt<-lmer(osaamispistemaara~kuntatyyppi+(1|kouluID),data=d,REML=F)
+
+summary(fit2_alt)
+
+emmeans(fit2_alt,specs="kuntatyyppi",pbkrtest.limit = 5412,infer=c(T,T))
+
+pairs(emmeans(fit2_alt,specs="kuntatyyppi",pbkrtest.limit = 5412,infer=c(T,T)),adjust="none")
+
+0.3567/pooled_sd_total
+-0.4245/pooled_sd_total
+
+0.3567/1.33
+-0.4245/1.33
+
+```
+
+Kuvaaja
+
+```{r}
+p_kuntatyyppi<-ggplot(koulu_d, aes(x = kuntatyyppi_koulu,
+                    y = osaamispistemaara_koulu,
+                    fill = kuntatyyppi_koulu)) +
+  geom_violin(trim = FALSE, alpha = 0.3) +
+  geom_boxplot(width = 0.15, outlier.shape = NA, alpha = 0.5) +
+  geom_jitter(width = 0.15, alpha = 0.7, size = 2) +
+  #stat_compare_means(method = "anova") +   # p-arvo koko vertailulle
+  stat_compare_means(comparisons = list(c("kaupunki","maaseutu"),
+                                        c("kaupunki","taajama"),
+                                        c("maaseutu","taajama")), 
+                     method = "t.test") + 
+  #theme_minimal()+
+  xlab("Kuntatyyppi")+
+  ylab("Osaamispistemäärä koulussa")+
+  theme(legend.position = "none")
+p_kuntatyyppi
+
+ggsave("koulutaso_violin.png", p_kuntatyyppi,
+       width = 20, height = 14, dpi = 600,units = "cm")
+```
+
+
+
+### Selittääkö koulun sukupuolijakauma koulujen välisiä eroja?
+
+```{r}
+
+fit3<-lmer(osaamispistemaara~sp_eff_koulu_kesk+(1|kouluID),data=d,REML=F)
+summary(fit3)
+getFE(fit3)
+getVC(fit3)
+anova(fit0,fit3)
+r2mlm(fit3)
+
+r2mlm_comp(fit0,fit3)
+```
+
+### Selittääkö koulutason keskimääräinen asenne koulujen välisiä eroja?
+
+```{r}
+fit4<-lmer(osaamispistemaara~asenne_koulu+(1|kouluID),data=d,REML=F)
+summary(fit4)
+getFE(fit4)
+getVC(fit4)
+anova(fit0,fit4)
+r2mlm(fit4)
+
+r2mlm_comp(fit0,fit4)
+```
+
+
+### Kaikki koulutason muuttujat yhdessä
+
+```{r}
+
+fit5<-lmer(osaamispistemaara~ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+(1|kouluID),data=d,REML=F)
+summary(fit5)
+getFE(fit5)
+getVC(fit5)
+anova(fit0,fit5)
+anova(fit1,fit5)
+anova(fit2,fit5)
+anova(fit3,fit5)
+anova(fit4,fit5)
+r2mlm(fit5)
+
+r2mlm_comp(fit0,fit5)
+
+```
+
+### Kuinka suuri osa yksilöiden välisestä vaihtelusta on sukupuolten välillä?
+
+```{r}
+
+fit6<-lmer(osaamispistemaara~sp_eff_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+(1|kouluID),data=d,REML=F)
+summary(fit6)
+getFE(fit6)
+getVC(fit6)
+anova(fit5,fit6)
+anova(fit6)
+r2mlm(fit6)
+r2mlm_comp(fit5,fit6)
+
+```
+
+Parilliset vertailut
+
+```{r}
+fit6_alt<-lmer(osaamispistemaara~sp_eff+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+(1|kouluID),data=d,REML=F)
+emmeans(fit6_alt,specs="sp_eff",pbkrtest.limit = 5412,infer=c(T,T))
+pairs(emmeans(fit6_alt,specs="sp_eff",pbkrtest.limit = 5412,infer=c(T,T)))
+-0.668/pooled_sd_total
+-0.668/1.33
+```
+
+
+### Mallinnetaan myös koulujen välinen vaihtelu sukupuolierossa
+
+```{r}
+fit7<-lmer(osaamispistemaara~sp_eff_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (sp_eff_kesk|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit7)
+getFE(fit7)
+getVC(fit7)
+anova(fit6,fit7)
+anova(fit7)
+r2mlm(fit7)
+r2mlm_comp(fit6,fit7)
+```
+
+### Poistetaan koulun osaamistason ja koulun osaamistason sukupuolieron välinen korrelaatio mallista
+
+```{r}
+fit8<-lmer(osaamispistemaara~sp_eff_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (sp_eff_kesk||kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit8)
+getFE(fit8)
+getVC(fit8)
+anova(fit8,fit7)
+anova(fit8)
+r2mlm(fit8)
+r2mlm_comp(fit6,fit8)
+r2mlm_comp(fit8,fit7)
+```
+
+Kuvaaja
+
+```{r}
+
+d_sukupuoliero_plot<-d %>%
+  group_by(kouluID,sukupuoli) %>%
+  summarise(mean_osaamispistemaara=mean(osaamispistemaara),
+            sd_osaamispistemaara=sd(osaamispistemaara),
+            n=n()) %>%
+  mutate(SEM_osaamispistemaara=sd_osaamispistemaara/sqrt(n)) %>%
+  mutate(LL=mean_osaamispistemaara+qnorm(.025)*SEM_osaamispistemaara,
+         UL=mean_osaamispistemaara+qnorm(.025)*SEM_osaamispistemaara)
+
+# lisää keskiarvoerot
+
+d_sukupuoliero_plot<-left_join(x=d_sukupuoliero_plot,y=d_osaamispistemaara_koulu,by="kouluID")
+
+# kuvaaja
+
+p_koulu_sperot<-
+  ggplot(d_sukupuoliero_plot,
+       aes(x = reorder(kouluID, diff),
+           y = mean_osaamispistemaara,
+           group = kouluID,
+           color=sukupuoli)) +
+  geom_line(color = "grey50") +   # viiva aina harmaa
+  geom_point(aes(color = sukupuoli), size = 2) +  # pisteet värin mukaan
+  scale_color_manual(values = c("tyttö" = "#B8860B",   # tumma keltainen
+                                "poika" = "#301934"), # tumma violetti
+                     labels=c("Pojat","Tytöt")) + 
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))+
+  ylab("Lukemisosaamisen keskiarvo")+
+  xlab("Koulu (järjestetty sukupuolieron suuruuden mukaan)")
+
+p_koulu_sperot
+
+ggsave("p_koulu_sperot.png", p_koulu_sperot,
+       width = 20, height = 14, dpi = 600,units = "cm")
+
+
+```
+
+
+### Selittääkö asenne osaamiseroja tyttöjen ja poikien välillä?
+
+```{r}
+fit9_alt<-lmer(osaamispistemaara~asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (1|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit9_alt)
+getFE(fit9_alt)
+getVC(fit9_alt)
+anova(fit5,fit9_alt)
+anova(fit9_alt)
+r2mlm(fit9_alt)
+r2mlm_comp(fit5,fit9_alt)
+```
+
+Samaan malliin sukupuolen kanssa.
+
+```{r}
+fit9<-lmer(osaamispistemaara~sp_eff_kesk+asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (1|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit9)
+getFE(fit9)
+getVC(fit9)
+anova(fit6,fit9)
+anova(fit9)
+r2mlm(fit9)
+r2mlm_comp(fit6,fit9)
+```
+
+### Vaihteleeko asenteiden yhteys osaamiseen koulujen välillä?
+
+
+```{r}
+fit10_alt<-lmer(osaamispistemaara~asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (asenne_kesk|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit10_alt)
+getFE(fit10_alt)
+getVC(fit10_alt)
+anova(fit9_alt,fit10_alt)
+anova(fit10_alt)
+r2mlm(fit10_alt)
+r2mlm_comp(fit9_alt,fit10_alt)
+```
+
+```{r}
+fit10<-lmer(osaamispistemaara~sp_eff_kesk+asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (asenne_kesk|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit10)
+getFE(fit10)
+getVC(fit10)
+anova(fit9,fit10)
+anova(fit10)
+r2mlm(fit10)
+r2mlm_comp(fit9,fit10)
+```
+
+### Onko asenteiden yhteys osaamiseen erilainen eri sukupuolilla?
+
+```{r}
+fit11<-lmer(osaamispistemaara~sp_eff_kesk+asenne_kesk+sp_eff_kesk:asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+             (1|kouluID),
+           data=d,REML=F,
+           control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit11)
+getFE(fit11)
+getVC(fit11)
+anova(fit9,fit11)
+anova(fit11)
+r2mlm(fit11)
+```
+
+### malli sukupuolen ja asenteiden välillä (mediaattorimalli)
+
+Pitää laittaa lme4-paketin kautta, ei lmerTest.
+
+```{r}
+fit12 <- lme4::lmer(asenne_kesk ~ sp_eff_kesk+ (1|kouluID), data = d)
+summary(fit12)
+#getFE(fit12)
+getVC(fit12)
+r2mlm(fit12)
+```
+
+### Uudestaan lopullinen osaamismalli (lme4-komennolla)
+
+```{r}
+
+fit13<-lme4::lmer(osaamispistemaara~sp_eff_kesk+asenne_kesk+ruotsi_kesk+kaupunki_kesk+maaseutu_kesk+sp_eff_koulu_kesk+asenne_koulu+
+              (1|kouluID),
+            data=d,REML=F,
+            control=lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e7)))
+summary(fit13)
+#getFE(fit13)
+getVC(fit13)
+r2mlm(fit13)
+```
+
+### Selittääkö asenne-erot sukupuolten välillä osaamiseroja?
+
+```{r}
+med.out <- mediate(model.m=fit12,
+                   model.y= fit13,
+                   treat = "sp_eff_kesk", mediator = "asenne_kesk", boot = F)
+
+summary(med.out)
+```
+
